@@ -98,6 +98,17 @@ impl Storage {
         Ok(row.0 > 0)
     }
 
+    /// Whether a post is stored with `url` as its key or its source URL. Posts
+    /// from before the switch to Truth Social ids are keyed by their mirror id
+    /// and carry the permalink only as URL.
+    pub async fn truth_url_known(&self, url: &str) -> Result<bool> {
+        let row: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM truths WHERE id = ?1 OR url = ?1")
+            .bind(url)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(row.0 > 0)
+    }
+
     pub async fn insert_truth(
         &self,
         id: &str,

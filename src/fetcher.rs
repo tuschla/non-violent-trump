@@ -311,16 +311,20 @@ pub async fn backfill(client: &reqwest::Client, storage: &Storage) -> Result<u64
 }
 
 /// Recover truths missing from the DB by fetching individual status pages.
-/// Backfill scrapes listing pages and silently drops some posts (e.g. retruths
-/// whose body renders empty on the listing). This walks the recent id range and
+/// Backfill scrapes listing pages and silently drops some posts (e.g. ones whose
+/// body renders empty on the listing). This walks the recent id range and
 /// fetches each missing status page directly, which always carries the content.
+///
+/// Recovered posts are keyed by their Truth Social permalink like the live
+/// fetchers' posts, and a post already stored under that permalink (as key or,
+/// for posts from before the switch to Truth Social ids, as URL) is skipped.
+/// Anything else would publish it a second time.
 pub async fn recover_missing(
     client: &reqwest::Client,
     storage: &Storage,
     window: i64,
 ) -> Result<u64> {
     let content_sel = Selector::parse(".status__content").unwrap();
-    let meta_sel = Selector::parse(".status-info__meta-item").unwrap();
     let link_sel = Selector::parse(".status__external-link").unwrap();
 
     let listing = client
@@ -338,16 +342,30 @@ pub async fn recover_missing(
 
     let mut recovered = 0u64;
     for n in lo..=newest {
-        let id = format!("{BASE_URL}/statuses/{n}");
-        if storage.truth_exists(&id).await? {
+        let mirror_id = format!("{BASE_URL}/statuses/{n}");
+        if storage.truth_exists(&mirror_id).await? {
             continue;
         }
 
-        let html = match client.get(&id).send().await {
+        let html = match client.get(&mirror_id).send().await {
             Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
             _ => continue,
         };
         let doc = Html::parse_document(&html);
+
+        // ReTruths link to the other account's post. The API fetcher never
+        // stores them, so recover does not either.
+        let Some((id, published)) = doc
+            .select(&link_sel)
+            .next()
+            .and_then(|el| el.value().attr("href"))
+            .and_then(trump_post)
+        else {
+            continue;
+        };
+        if storage.truth_url_known(&id).await? {
+            continue;
+        }
 
         let mut content = doc
             .select(&content_sel)
@@ -357,25 +375,14 @@ pub async fn recover_missing(
                 strip_html_tags(&decoded)
             })
             .unwrap_or_default();
-
-        let link = doc
-            .select(&link_sel)
-            .next()
-            .and_then(|el| el.value().attr("href"))
-            .map(|s| s.to_string());
-
         if content.is_empty() {
-            match &link {
-                Some(l) => content = l.clone(),
-                None => continue,
-            }
+            // Media-only post. A bare URL is stored so the id stays known; the
+            // transformer skips it as not rewritable.
+            content = id.clone();
         }
 
-        let published = extract_date_doc(&doc, &meta_sel).map(|d| d.to_rfc3339());
-        let source_url = link.or_else(|| Some(id.clone()));
-
         storage
-            .insert_truth(&id, &content, source_url.as_deref(), published.as_deref())
+            .insert_truth(&id, &content, Some(&id), Some(&published.to_rfc3339()))
             .await?;
         recovered += 1;
         if recovered.is_multiple_of(25) {
@@ -398,14 +405,16 @@ fn extract_max_status_id(html: &str) -> Option<i64> {
     max
 }
 
-fn extract_date_doc(doc: &Html, meta_sel: &Selector) -> Option<DateTime<Utc>> {
-    for el in doc.select(meta_sel) {
-        let text = el.text().collect::<String>();
-        if let Ok(dt) = NaiveDateTime::parse_from_str(text.trim(), "%B %e, %Y, %l:%M %p") {
-            return Some(dt.and_utc());
-        }
-    }
-    None
+const TRUMP_POST_PREFIX: &str = "https://truthsocial.com/@realDonaldTrump/";
+
+/// Key and post time of one of Trump's own posts, from its Truth Social
+/// permalink; None for any other link. Status ids are snowflakes whose upper
+/// bits are the creation time in Unix milliseconds. The mirror's status pages
+/// print US Eastern time without a zone, so they cannot give it.
+fn trump_post(link: &str) -> Option<(String, DateTime<Utc>)> {
+    let status_id: u64 = link.strip_prefix(TRUMP_POST_PREFIX)?.parse().ok()?;
+    let published = DateTime::from_timestamp_millis(i64::try_from(status_id >> 16).ok()?)?;
+    Some((link.to_string(), published))
 }
 
 fn extract_post_id(status: &scraper::ElementRef, meta_sel: &Selector) -> Option<(String, String)> {
@@ -506,5 +515,23 @@ mod tests {
         // The channel's own <link> precedes the items; it must never be treated
         // as an item and inherit the first item's permalink.
         assert!(!map.contains_key("https://trumpstruth.org/feed"));
+    }
+
+    /// recover stores what this returns as primary key and Bluesky createdAt. A
+    /// mirror key re-publishes posts stored under the permalink, a ReTruth is
+    /// someone else's post, and the mirror page shows this 21:12:25 UTC post as
+    /// "4:12 PM", which recover used to store as 16:12 UTC.
+    #[test]
+    fn trump_post_keys_by_permalink_and_dates_by_status_id() {
+        let link = "https://truthsocial.com/@realDonaldTrump/117713111977092816";
+        let (id, published) = trump_post(link).unwrap();
+        assert_eq!(id, link);
+        assert_eq!(
+            published.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "2026-12-01T21:12:25.548Z"
+        );
+
+        assert!(trump_post("https://truthsocial.com/@SebGorka/116816752116261160").is_none());
+        assert!(trump_post("https://trumpstruth.org/statuses/43806").is_none());
     }
 }

@@ -59,16 +59,30 @@ Claude API), `daemon`, and `health`. Needs `config.toml`, `prompts/`, `data/`,
 `CLAUDE_CODE_OAUTH_TOKEN` and `NTFY_URL`. The image is published to
 `ghcr.io/tuschla/trump-bs-filter` by CI on every push to `main`.
 
-**TrueNAS**: Apps -> Discover -> Install via YAML with
-`deploy/truenas-app.yaml`; the steps are in its header. Stop any other running
-instance first, or posts get published twice.
+**Production: TrueNAS** (192.168.178.136), custom app `trump` from
+`deploy/truenas-app.yaml`; host paths, secrets and install steps are in its
+header. Only one instance may run at a time, or posts get published twice.
 
-**Desktop (systemd user units)**: `trump-daemon.service` runs
-`target/release/non-violent-trump daemon` with
-`ANTHROPIC_BASE_URL=http://localhost:8787` and `Requires=headroom-proxy.service`;
-`trump-health.timer` runs the health check every 10 minutes. Install headroom
-with `uv tool install "headroom-ai[proxy]"`; the AUR package lacks the proxy
-dependencies.
+- Status: `midclt call app.query '[["name","=","trump"]]'`, or Apps -> trump.
+- Logs: `docker logs ix-trump-daemon-1` (daemon),
+  `docker logs ix-trump-health-1` (health check every 10 minutes),
+  `docker logs ix-trump-headroom-1`.
+- One-off commands: `docker exec ix-trump-daemon-1 non-violent-trump --config
+  /app/config.toml recover` (same for the other commands). Posts `recover`
+  finds are rewritten and published by the running daemon, with the Bluesky
+  post dated to the original post time.
+- Update: after CI has built the new image, Apps -> trump -> Update. Nothing
+  updates on its own.
+- Compose changes: edit `deploy/truenas-app.yaml`, then Apps -> trump -> Edit
+  and paste it.
+
+**Desktop (systemd user units, disabled)**: the former setup, kept for
+fallback. `trump-daemon.service` runs `target/release/non-violent-trump daemon`
+with `ANTHROPIC_BASE_URL=http://localhost:8787` and
+`Requires=headroom-proxy.service`; `trump-health.timer` runs the health check
+every 10 minutes. Install headroom with `uv tool install "headroom-ai[proxy]"`;
+the AUR package lacks the proxy dependencies. Stop the TrueNAS app and copy
+`data/truths.db` back before enabling them.
 
 ## Health check
 

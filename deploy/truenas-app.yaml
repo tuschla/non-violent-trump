@@ -1,15 +1,27 @@
-# TrueNAS SCALE: Apps -> Discover -> ⋮ -> Install via YAML. Paste this file.
+# TrueNAS SCALE custom app "trump" (runs on the NAS at 192.168.178.136).
 #
-# Before pasting:
-#  1. Create dataset /mnt/tank/apps/trump (replace "tank" below with your pool),
-#     owned by the "apps" user (568:568), containing:
-#       config.toml   copied from the desktop project
-#       prompts/      the prompts submodule checkout
-#       data/         copy of data/truths.db (stop trump-daemon on the desktop
-#                     first so the file is consistent and nothing double-posts)
-#       headroom/     empty
-#  2. Fill in the two FILL_ME values. They are stored in the app config,
-#     readable by NAS admins only.
+# Host layout, dataset nvme0/apps/trump (snapshotted and replicated with the
+# rest of nvme0/apps). The dataset root is root:root 0770; everything below is
+# owned by the apps user 568:568:
+#   config/config.toml    from the desktop project (Bluesky app password), 0600
+#   config/prompts/       the prompts submodule checkout without .git
+#   config/secrets.env    0600, KEY=value lines:
+#                           CLAUDE_CODE_OAUTH_TOKEN=  (from `claude setup-token`)
+#                           NTFY_URL=                 (ntfy topic for health alerts)
+#                           NTFY_TOKEN=               (only for a protected topic)
+#   data/                 truths.db and health-state.json
+#   headroom/             headroom proxy state, starts empty
+#
+# Install or move from another host:
+#  1. zfs create nvme0/apps/trump, create the directories above (0750, 568:568)
+#     and copy config.toml, prompts/ and secrets.env in.
+#  2. Stop and disable whatever instance runs now and check no
+#     non-violent-trump process is left, or posts get published twice. Then
+#     copy its data/truths.db (`sqlite3 truths.db ".backup ..."`) into data/.
+#  3. Create the app from this file:
+#       midclt call -j app.create '{"app_name": "trump", "custom_app": true,
+#         "custom_compose_config_string": "<this file as one JSON string>"}'
+#     or Apps -> Discover -> Install via YAML.
 #
 # Same services as ../docker-compose.yml; that file is the source of truth for
 # what each service does. Keep the two in sync.
@@ -21,21 +33,21 @@ services:
     environment:
       HOME: /home/nonroot
     volumes:
-      - /mnt/tank/apps/trump/headroom:/home/nonroot/.headroom
+      - /mnt/nvme0/apps/trump/headroom:/home/nonroot/.headroom
     restart: unless-stopped
 
   daemon:
     image: ghcr.io/tuschla/trump-bs-filter:latest
     user: "568:568"
     command: ["daemon"]
+    env_file: /mnt/nvme0/apps/trump/config/secrets.env
     environment:
       ANTHROPIC_BASE_URL: http://headroom:8787
-      CLAUDE_CODE_OAUTH_TOKEN: FILL_ME_sk-ant-oat01-token-from-claude-setup-token
       RUST_LOG: non_violent_trump=info
     volumes:
-      - /mnt/tank/apps/trump/config.toml:/app/config.toml:ro
-      - /mnt/tank/apps/trump/prompts:/app/prompts:ro
-      - /mnt/tank/apps/trump/data:/app/data
+      - /mnt/nvme0/apps/trump/config/config.toml:/app/config.toml:ro
+      - /mnt/nvme0/apps/trump/config/prompts:/app/prompts:ro
+      - /mnt/nvme0/apps/trump/data:/app/data
     depends_on:
       headroom:
         condition: service_healthy
@@ -50,12 +62,10 @@ services:
       - /bin/sh
       - -c
       - while :; do check-ingest-health --config /app/config.toml; sleep 600; done
-    environment:
-      NTFY_URL: FILL_ME_https://ntfy.sh/your-unguessable-topic
-      NTFY_TOKEN: ""
+    env_file: /mnt/nvme0/apps/trump/config/secrets.env
     volumes:
-      - /mnt/tank/apps/trump/config.toml:/app/config.toml:ro
-      - /mnt/tank/apps/trump/data:/app/data
+      - /mnt/nvme0/apps/trump/config/config.toml:/app/config.toml:ro
+      - /mnt/nvme0/apps/trump/data:/app/data
     depends_on:
       - daemon
     restart: unless-stopped

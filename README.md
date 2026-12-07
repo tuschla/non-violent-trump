@@ -89,8 +89,10 @@ the AUR package lacks the proxy dependencies. Stop the TrueNAS app and copy
 `scripts/check-ingest-health.py` runs outside the daemon and exits 0/1/2
 (ok/warning/critical). It reports CRITICAL when a post from the mirror feed is
 missing from the database, a stored post has no rewrite, or a rewrite is
-unpublished, each past a 20-minute grace period. A Truth Social API 429 is a
-WARNING (the mirror fallback still works). Alerts go to the journal,
+unpublished, each past a 20-minute grace period. Media-only posts are left out
+of the ingest check, since the daemon does not store them; the mirror's
+"View image"/"View video" links do not count as text. A Truth Social API 429 is
+a WARNING (the mirror fallback still works). Alerts go to the journal,
 `notify-send`, and ntfy (`NTFY_URL`), and push only when the state changes.
 
 ## Tests

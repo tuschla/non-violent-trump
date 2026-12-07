@@ -50,6 +50,11 @@ BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 )
 TAG_RE = re.compile(r"<[^>]+>")
+# The mirror appends one '<a href=".../attachments/...">View image</a>' per media
+# attachment. Truth Social's own content field, which the daemon stores, has no
+# such text, so without this a media-only post reads as text the daemon missed
+# and raises a false "ingest behind" that holds until the next real post.
+ATTACHMENT_LINK_RE = re.compile(r'<a\s[^>]*href="[^"]*/attachments/[^"]*"[^>]*>.*?</a>', re.I | re.S)
 
 
 def strip_tags(raw: str) -> str:
@@ -77,12 +82,13 @@ def feed_items(body: bytes) -> list[dict]:
     """Text-bearing feed items, newest first.
 
     Empty posts (media-only, bare reposts) are excluded because the daemon never
-    stores them, so their absence is not a fault.
+    stores them, so their absence is not a fault. The mirror's attachment links
+    are dropped first, as they are not part of the post's text.
     """
     root = ET.fromstring(body)
     items = []
     for item in root.iterfind("./channel/item"):
-        text = strip_tags(item.findtext("description", ""))
+        text = strip_tags(ATTACHMENT_LINK_RE.sub("", item.findtext("description", "")))
         if not text:
             continue
         published = item.findtext("pubDate")
